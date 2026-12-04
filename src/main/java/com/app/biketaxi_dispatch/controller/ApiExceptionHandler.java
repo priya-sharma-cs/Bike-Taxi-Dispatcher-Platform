@@ -15,6 +15,10 @@ public class ApiExceptionHandler {
     public ResponseEntity<ApiError> handleApi(ApiException exception) {
         return ResponseEntity.status(exception.getStatus()).body(new ApiError(exception.getMessage()));
     }
+    @ExceptionHandler(jakarta.validation.ConstraintViolationException.class)
+    public ResponseEntity<ApiError> handleConstraintViolation(jakarta.validation.ConstraintViolationException exception) {
+        return ResponseEntity.badRequest().body(new ApiError("Request parameters are invalid"));
+    }
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<ApiError> handleValidation(MethodArgumentNotValidException exception) {
         String message = exception.getBindingResult().getFieldErrors().stream().findFirst()

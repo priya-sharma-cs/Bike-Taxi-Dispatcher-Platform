@@ -1,4 +1,8 @@
+import { useEffect, useState } from 'react';
 import { Check } from 'lucide-react';
+import L from 'leaflet';
+import { MapContainer, Marker, Polyline, Popup, TileLayer, useMap } from 'react-leaflet';
+import 'leaflet/dist/leaflet.css';
 
 const STEPS = [
   { key: 'SEARCHING', label: 'Searching' },
@@ -17,120 +21,114 @@ const STEP_INDEX = {
   COMPLETED: 4,
 };
 
-export default function RideTrackerMap({ ride }) {
+function validCoordinate(value, min, max) {
+  if (value === null || value === undefined || value === '') return false;
+  const number = Number(value);
+  return Number.isFinite(number) && number >= min && number <= max;
+}
+
+function createMarkerIcon(kind, label) {
+  return L.divIcon({
+    className: 'ride-map-icon-shell',
+    html: `<span class="ride-map-marker ride-map-marker-${kind}"><span>${label}</span></span>`,
+    iconSize: [36, 42],
+    iconAnchor: [18, 39],
+    popupAnchor: [0, -38],
+  });
+}
+
+const pickupIcon = createMarkerIcon('pickup', 'P');
+const dropoffIcon = createMarkerIcon('dropoff', 'D');
+
+function FitRideBounds({ pickup, dropoff }) {
+  const map = useMap();
+
+  useEffect(() => {
+    if (!pickup || !dropoff) return;
+    const bounds = L.latLngBounds(pickup, dropoff);
+    if (bounds.getNorthEast().equals(bounds.getSouthWest())) {
+      map.setView(pickup, 15, { animate: true });
+      return;
+    }
+    map.fitBounds(bounds, { padding: [42, 42], maxZoom: 15, animate: true });
+  }, [map, pickup?.[0], pickup?.[1], dropoff?.[0], dropoff?.[1]]);
+
+  return null;
+}
+
+export default function RideTrackerMap({ ride, routeEstimate, routeLoading = false, routeError = '' }) {
+  const [tilesFailed, setTilesFailed] = useState(false);
   if (!ride) return null;
 
   const isCancelled = ride.status === 'CANCELLED';
   const currentIdx = STEP_INDEX[ride.status] ?? 0;
-
-  // Compute relative coordinates on SVG canvas (440 x 200)
-  const pLat = Number(ride.pickupLatitude);
-  const pLng = Number(ride.pickupLongitude);
-  const dLat = Number(ride.dropoffLatitude);
-  const dLng = Number(ride.dropoffLongitude);
-
-  const minLat = Math.min(pLat, dLat);
-  const maxLat = Math.max(pLat, dLat);
-  const minLng = Math.min(pLng, dLng);
-  const maxLng = Math.max(pLng, dLng);
-
-  const padLng = Math.max((maxLng - minLng) * 0.3, 0.005);
-  const padLat = Math.max((maxLat - minLat) * 0.3, 0.005);
-
-  const toX = (lng) => {
-    const ratio = (lng - (minLng - padLng)) / (maxLng - minLng + padLng * 2);
-    return 40 + ratio * 360;
-  };
-  const toY = (lat) => {
-    const ratio = (lat - (minLat - padLat)) / (maxLat - minLat + padLat * 2);
-    return 170 - ratio * 140;
-  };
-
-  const pickupPt = { x: toX(pLng), y: toY(pLat) };
-  const dropoffPt = { x: toX(dLng), y: toY(dLat) };
-
-  // Bike simulation position based on ride status
-  let bikePt = null;
-  if (ride.status === 'ACCEPTED') {
-    bikePt = { x: pickupPt.x - 28, y: pickupPt.y - 22 };
-  } else if (ride.status === 'ARRIVED') {
-    bikePt = { x: pickupPt.x, y: pickupPt.y };
-  } else if (ride.status === 'IN_PROGRESS') {
-    bikePt = {
-      x: (pickupPt.x + dropoffPt.x) / 2,
-      y: (pickupPt.y + dropoffPt.y) / 2,
-    };
-  } else if (ride.status === 'COMPLETED') {
-    bikePt = { x: dropoffPt.x, y: dropoffPt.y };
-  }
+  const pickup = validCoordinate(ride.pickupLatitude, -90, 90)
+    && validCoordinate(ride.pickupLongitude, -180, 180)
+    ? [Number(ride.pickupLatitude), Number(ride.pickupLongitude)]
+    : null;
+  const dropoff = validCoordinate(ride.dropoffLatitude, -90, 90)
+    && validCoordinate(ride.dropoffLongitude, -180, 180)
+    ? [Number(ride.dropoffLatitude), Number(ride.dropoffLongitude)]
+    : null;
+  const routeCoordinates = Array.isArray(routeEstimate?.routeCoordinates)
+    ? routeEstimate.routeCoordinates.map((point) => [Number(point.latitude), Number(point.longitude)])
+    : [];
 
   return (
-    <div>
-      <svg className="map-canvas" viewBox="0 0 440 200" role="img" aria-label="Ride Dispatch Simulation Map">
-        {/* Subtle coordinate grid */}
-        <defs>
-          <pattern id="grid" width="28" height="28" patternUnits="userSpaceOnUse">
-            <path d="M 28 0 L 0 0 0 28" fill="none" stroke="#dbeafe" strokeWidth="1" />
-          </pattern>
-        </defs>
-        <rect width="440" height="200" fill="url(#grid)" />
+    <div className="ride-tracker-map">
+      {pickup && dropoff ? (
+        <div className="map-canvas" aria-label="Street map showing the ride pickup, destination and returned road route">
+          <MapContainer center={pickup} zoom={13} scrollWheelZoom zoomControl className="ride-leaflet-map">
+            <TileLayer
+              attribution='&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a>'
+              url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+              eventHandlers={{
+                tileerror: () => setTilesFailed(true),
+                load: () => setTilesFailed(false),
+              }}
+            />
+            <FitRideBounds pickup={pickup} dropoff={dropoff} />
+            <Marker position={pickup} icon={pickupIcon}>
+              <Popup><strong>Pickup</strong><br />{ride.pickupAddress || `${pickup[0].toFixed(5)}, ${pickup[1].toFixed(5)}`}</Popup>
+            </Marker>
+            <Marker position={dropoff} icon={dropoffIcon}>
+              <Popup><strong>Destination</strong><br />{ride.dropoffAddress || `${dropoff[0].toFixed(5)}, ${dropoff[1].toFixed(5)}`}</Popup>
+            </Marker>
+            {routeCoordinates.length > 1 && <Polyline positions={routeCoordinates} pathOptions={{ color: '#237a57', weight: 5, opacity: 0.88 }} />}
+          </MapContainer>
+          {tilesFailed && <div className="map-service-notice" role="status">Map tiles could not load. Check your internet connection and try again.</div>}
+        </div>
+      ) : (
+        <div className="map-empty-state" role="status">
+          <strong>Map unavailable for this ride</strong>
+          <span>Pickup and destination coordinates are missing or invalid.</span>
+        </div>
+      )}
 
-        {/* Route vector */}
-        <line
-          x1={pickupPt.x}
-          y1={pickupPt.y}
-          x2={dropoffPt.x}
-          y2={dropoffPt.y}
-          stroke={isCancelled ? '#fda4af' : '#94a3b8'}
-          strokeWidth="3"
-          strokeDasharray={ride.status === 'COMPLETED' ? 'none' : '6 5'}
-        />
+      <div className="map-caption" aria-live="polite">
+        <span>
+          {routeLoading && 'Calculating a road route…'}
+          {!routeLoading && routeError && `Road route unavailable: ${routeError}`}
+          {!routeLoading && !routeError && routeEstimate && routeCoordinates.length > 1
+            && `Road route · ${Number(routeEstimate.distanceKm).toFixed(2)} km · about ${routeEstimate.estimatedDurationMinutes} min`}
+          {!routeLoading && !routeError && !routeEstimate && 'Route details are not loaded yet.'}
+        </span>
+        <small>Map: OpenStreetMap · Route: OSRM · Captain location is not live GPS.</small>
+      </div>
 
-        {/* Searching radar ring */}
-        {ride.status === 'SEARCHING' && (
-          <>
-            <circle cx={pickupPt.x} cy={pickupPt.y} r="28" fill="rgba(245, 158, 11, 0.14)" stroke="#f59e0b" strokeWidth="1.5" strokeDasharray="4 3" />
-            <circle cx={pickupPt.x} cy={pickupPt.y} r="48" fill="none" stroke="rgba(245, 158, 11, 0.35)" strokeWidth="1" />
-          </>
-        )}
-
-        {/* Pickup Marker */}
-        <circle cx={pickupPt.x} cy={pickupPt.y} r="8" fill="#10b981" stroke="#ffffff" strokeWidth="2.5" />
-        <text x={pickupPt.x} y={pickupPt.y - 13} textAnchor="middle" fontSize="11" fontWeight="700" fill="#065f46">
-          Pickup
-        </text>
-
-        {/* Dropoff Marker */}
-        <circle cx={dropoffPt.x} cy={dropoffPt.y} r="8" fill="#e11d48" stroke="#ffffff" strokeWidth="2.5" />
-        <text x={dropoffPt.x} y={dropoffPt.y + 20} textAnchor="middle" fontSize="11" fontWeight="700" fill="#9f1239">
-          Dropoff
-        </text>
-
-        {/* Simulated Bike Marker */}
-        {bikePt && !isCancelled && (
-          <g transform={`translate(${bikePt.x}, ${bikePt.y})`}>
-            <circle r="13" fill="#0f172a" stroke="#fbbf24" strokeWidth="2.5" />
-            <text y="4" textAnchor="middle" fontSize="11" fontWeight="800" fill="#fbbf24">
-              B
-            </text>
-          </g>
-        )}
-      </svg>
-
-      {/* Stepper */}
       <div className="tracker-steps">
         {STEPS.map((step, index) => {
-          let cls = 'tracker-step';
+          let className = 'tracker-step';
           if (isCancelled) {
-            if (index === 0) cls += ' cancelled';
+            if (index === 0) className += ' cancelled';
           } else if (index < currentIdx || ride.status === 'COMPLETED') {
-            cls += ' done';
+            className += ' done';
           } else if (index === currentIdx) {
-            cls += ' current';
+            className += ' current';
           }
 
           return (
-            <div key={step.key} className={cls}>
+            <div key={step.key} className={className}>
               <div className="tracker-dot">
                 {index < currentIdx || ride.status === 'COMPLETED' ? <Check size={14} /> : index + 1}
               </div>

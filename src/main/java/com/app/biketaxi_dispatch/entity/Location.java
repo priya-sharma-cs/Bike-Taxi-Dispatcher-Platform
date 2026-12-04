@@ -28,14 +28,19 @@ public class Location extends BaseEntity {
     @Column(nullable = false, precision = 10, scale = 7)
     private BigDecimal longitude;
 
-    public Location(Captain captain, BigDecimal latitude, BigDecimal longitude) {
+    @Column(length = 255)
+    private String address;
+
+    public Location(Captain captain, BigDecimal latitude, BigDecimal longitude, String address) {
         this.captain = captain;
         this.latitude = latitude;
         this.longitude = longitude;
+        this.address = address;
     }
 
-    public void update(BigDecimal latitude, BigDecimal longitude) {
+    public void update(BigDecimal latitude, BigDecimal longitude, String address) {
         this.latitude = latitude;
         this.longitude = longitude;
+        this.address = address;
     }
 }

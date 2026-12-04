@@ -9,20 +9,26 @@ import java.math.RoundingMode;
 
 @Service
 public class FareService {
+    private final OsrmRoutingService routing;
     @Value("${fare.base:25.00}") private BigDecimal baseFare;
     @Value("${fare.per-km:12.00}") private BigDecimal perKmRate;
     @Value("${fare.surge-multiplier:1.00}") private BigDecimal surgeMultiplier;
 
+    public FareService(OsrmRoutingService routing) {
+        this.routing = routing;
+    }
+
     public FareResponse estimate(FareRequest request) {
-        double distanceKm = distanceKm(request.pickupLatitude().doubleValue(), request.pickupLongitude().doubleValue(),
-                request.dropoffLatitude().doubleValue(), request.dropoffLongitude().doubleValue());
-        BigDecimal distance = BigDecimal.valueOf(distanceKm);
         if (baseFare.signum() < 0 || perKmRate.signum() < 0 || surgeMultiplier.signum() <= 0) {
             throw new IllegalStateException("Fare configuration must use non-negative rates and a positive surge multiplier");
         }
+        RoadRoute route = routing.route(request);
+        BigDecimal distance = BigDecimal.valueOf(route.distanceMeters())
+                .divide(BigDecimal.valueOf(1000), 6, RoundingMode.HALF_UP);
         BigDecimal fare = baseFare.add(perKmRate.multiply(distance)).multiply(surgeMultiplier).setScale(2, RoundingMode.HALF_UP);
-        int durationMinutes = Math.max(1, (int) Math.ceil(distanceKm * 3));
-        return new FareResponse(Math.round(distanceKm * 100.0) / 100.0, fare, durationMinutes);
+        int durationMinutes = (int) Math.ceil(route.durationSeconds() / 60.0);
+        return new FareResponse(distance.setScale(2, RoundingMode.HALF_UP).doubleValue(), fare,
+                durationMinutes, route.coordinates());
     }
 
     public static double distanceKm(double lat1, double lon1, double lat2, double lon2) {

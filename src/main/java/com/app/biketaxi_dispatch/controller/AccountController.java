@@ -12,11 +12,13 @@ public class AccountController {
     private final AccountService accounts;
     public AccountController(AccountService accounts) { this.accounts = accounts; }
     @PostMapping("/riders/register") @ResponseStatus(HttpStatus.CREATED)
-    public AccountResponse registerRider(@Valid @RequestBody RegistrationRequest request) { return accounts.registerRider(request); }
+    public RiderSessionResponse registerRider(@Valid @RequestBody RegistrationRequest request) { return accounts.registerRider(request); }
     @PostMapping("/captains/register") @ResponseStatus(HttpStatus.CREATED)
     public AccountResponse registerCaptain(@Valid @RequestBody CaptainRegistrationRequest request) { return accounts.registerCaptain(request); }
     @PostMapping("/riders/login")
-    public AccountResponse loginRider(@Valid @RequestBody LoginRequest request) { return accounts.loginRider(request); }
+    public RiderSessionResponse loginRider(@Valid @RequestBody LoginRequest request) { return accounts.loginRider(request); }
     @PostMapping("/captains/login")
     public AccountResponse loginCaptain(@Valid @RequestBody LoginRequest request) { return accounts.loginCaptain(request); }
+    @GetMapping("/captains/{id}")
+    public AccountResponse captainProfile(@PathVariable Long id) { return accounts.captainProfile(id); }
 }

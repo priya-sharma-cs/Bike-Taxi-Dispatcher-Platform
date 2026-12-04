@@ -5,6 +5,8 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 
+import java.time.Instant;
+
 @Entity
 @Table(name = "riders")
 @Getter
@@ -27,6 +29,12 @@ public class Rider extends BaseEntity {
 
     @Column(name = "password_hash", nullable = false)
     private String passwordHash;
+
+    @Column(name = "session_token_hash", length = 64)
+    private String sessionTokenHash;
+
+    @Column(name = "session_token_expires_at")
+    private Instant sessionTokenExpiresAt;
 
     public Rider(String fullName, String email, String phoneNumber, String passwordHash) {
         this.fullName = fullName;

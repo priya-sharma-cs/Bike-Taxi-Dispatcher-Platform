@@ -14,6 +14,7 @@ public class CaptainController {
     public CaptainController(RideService rides) { this.rides = rides; }
     @GetMapping("/{id}/offers") public List<OfferResponse> offers(@PathVariable Long id) { return rides.pendingOffers(id); }
     @PutMapping("/{id}/availability") public void availability(@PathVariable Long id, @Valid @RequestBody AvailabilityRequest request) { rides.setAvailability(id, request.online()); }
-    @PutMapping("/{id}/location") public void location(@PathVariable Long id, @Valid @RequestBody LocationRequest request) { rides.updateLocation(id, request); }
+    @GetMapping("/{id}/location") public CaptainLocationResponse location(@PathVariable Long id) { return rides.captainLocation(id); }
+    @PutMapping("/{id}/location") public CaptainLocationResponse location(@PathVariable Long id, @Valid @RequestBody LocationRequest request) { return rides.updateLocation(id, request); }
     @GetMapping("/{id}/earnings") public EarningsResponse earnings(@PathVariable Long id) { return new EarningsResponse(id, rides.earnings(id)); }
 }

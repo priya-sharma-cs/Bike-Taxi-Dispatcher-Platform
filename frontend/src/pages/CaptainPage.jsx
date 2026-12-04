@@ -1,13 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Bike, Check, CircleDollarSign, Clock3, MapPin, Navigation, Power, RefreshCw, ShieldAlert, Signal, Wallet, X } from 'lucide-react';
 import AlertBanner from '../components/AlertBanner';
 import AuthPanel from '../components/AuthPanel';
 import EmptyState from '../components/EmptyState';
+import { CaptainLocationPicker } from '../components/LocationPicker';
 import { LoadingBlock, Spinner } from '../components/LoadingSpinner';
 import StatusBadge from '../components/StatusBadge';
 import { useSession } from '../context/SessionContext';
 import { captainApi } from '../services/api';
-import { LOCATION_PRESETS } from '../utils/locations';
+import { subscribeToCaptainOffers } from '../services/ws';
 import { formatCurrency, formatDateTime, isActiveRideStatus } from '../utils/formatters';
 
 const ACTIVE_CAPTAIN_STATUSES = ['ACCEPTED', 'ARRIVED', 'IN_PROGRESS'];
@@ -18,12 +19,10 @@ export default function CaptainPage() {
   const [rides, setRides] = useState([]);
   const [earnings, setEarnings] = useState(null);
   const [liveRide, setLiveRide] = useState(null);
-  const [demoOtp, setDemoOtp] = useState('');
   const [otpInput, setOtpInput] = useState('');
   const [finalFare, setFinalFare] = useState('');
-  const [locationIndex, setLocationIndex] = useState(0);
-  const locationIndexRef = useRef(0);
-  const [simulating, setSimulating] = useState(false);
+  const [captainLocation, setCaptainLocation] = useState(null);
+  const [offerConnection, setOfferConnection] = useState('DISCONNECTED');
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState('');
   const [notice, setNotice] = useState(null);
@@ -35,7 +34,9 @@ export default function CaptainPage() {
   }, [liveRide, rides]);
   const approved = captain?.status === 'APPROVED';
   const online = Boolean(captainMeta.online);
-  const selectedLocation = LOCATION_PRESETS[locationIndex] || LOCATION_PRESETS[0];
+  const hasSavedLocation = Boolean(captainLocation?.address?.trim()
+    && Number.isFinite(Number(captainLocation.latitude))
+    && Number.isFinite(Number(captainLocation.longitude)));
 
   const loadData = useCallback(async (quiet = false) => {
     if (!captain?.id) return;
@@ -53,6 +54,45 @@ export default function CaptainPage() {
   }, [captain?.id]);
 
   useEffect(() => { loadData(); }, [loadData]);
+
+  useEffect(() => {
+    if (!captain?.id) return undefined;
+    let mounted = true;
+    captainApi.getLocation(captain.id)
+      .then((saved) => {
+        if (!mounted) return;
+        const selected = saved.latitude === null || saved.latitude === undefined ? null : {
+          latitude: Number(saved.latitude),
+          longitude: Number(saved.longitude),
+          address: saved.address || '',
+        };
+        setCaptainLocation(selected);
+        updateCaptainMeta({
+          online: saved.online,
+          latitude: selected?.latitude ?? null,
+          longitude: selected?.longitude ?? null,
+          address: selected?.address ?? null,
+        });
+      })
+      .catch((error) => { if (mounted) setNotice({ type: 'error', message: error.message }); });
+    return () => { mounted = false; };
+  }, [captain?.id, updateCaptainMeta]);
+
+  useEffect(() => {
+    if (!captain?.id || approved) return undefined;
+    const refreshApproval = async () => {
+      try {
+        const profile = await captainApi.getProfile(captain.id);
+        if (profile.status !== captain.status) {
+          setCaptain(profile);
+          setNotice({ type: 'success', message: `Captain account status updated: ${profile.status}.` });
+        }
+      } catch { /* Keep the existing status; the next poll retries. */ }
+    };
+    const timer = window.setInterval(refreshApproval, 5000);
+    return () => window.clearInterval(timer);
+  }, [captain?.id, captain?.status, approved, setCaptain]);
+
   useEffect(() => {
     if (!captain?.id) return undefined;
     const timer = window.setInterval(() => loadData(true), 5000);
@@ -60,19 +100,16 @@ export default function CaptainPage() {
   }, [captain?.id, loadData]);
 
   useEffect(() => {
-    if (!simulating || !online || !approved) return undefined;
-    const timer = window.setInterval(async () => {
-      const next = (locationIndexRef.current + 1) % LOCATION_PRESETS.length;
-      locationIndexRef.current = next;
-      setLocationIndex(next);
-      const place = LOCATION_PRESETS[next];
-      try {
-        await captainApi.updateLocation(captain.id, Number(place.latitude), Number(place.longitude));
-        updateCaptainMeta({ latitude: place.latitude, longitude: place.longitude });
-      } catch (error) { setNotice({ type: 'error', message: `Location simulation paused: ${error.message}` }); setSimulating(false); }
-    }, 8000);
-    return () => window.clearInterval(timer);
-  }, [simulating, online, approved, captain?.id, updateCaptainMeta]);
+    if (!captain?.id || !approved) return undefined;
+    return subscribeToCaptainOffers(captain.id, {
+      onOffer: (offer) => {
+        setOffers((current) => [offer, ...current.filter((item) => item.rideId !== offer.rideId)]);
+        setNotice({ type: 'info', message: `New nearby request: ride #${offer.rideId}.` });
+        loadData(true);
+      },
+      onStatusChange: setOfferConnection,
+    });
+  }, [captain?.id, approved, loadData]);
 
   async function toggleAvailability() {
     setBusy('availability');
@@ -85,11 +122,17 @@ export default function CaptainPage() {
   }
 
   async function sendLocation() {
+    if (!captainLocation || !hasSavedLocation) {
+      setNotice({ type: 'error', message: 'Search for a place or click the map, then enter its readable address.' });
+      return;
+    }
     setBusy('location');
     try {
-      await captainApi.updateLocation(captain.id, Number(selectedLocation.latitude), Number(selectedLocation.longitude));
-      updateCaptainMeta({ latitude: selectedLocation.latitude, longitude: selectedLocation.longitude });
-      setNotice({ type: 'success', message: `Location sent: ${selectedLocation.label}.` });
+      const saved = await captainApi.updateLocation(captain.id, captainLocation);
+      const selected = { latitude: Number(saved.latitude), longitude: Number(saved.longitude), address: saved.address };
+      setCaptainLocation(selected);
+      updateCaptainMeta({ latitude: selected.latitude, longitude: selected.longitude, address: selected.address, online: saved.online });
+      setNotice({ type: 'success', message: `Operating location saved: ${selected.address}.` });
     } catch (error) { setNotice({ type: 'error', message: error.message }); }
     finally { setBusy(''); }
   }
@@ -116,21 +159,31 @@ export default function CaptainPage() {
     try {
       const result = await captainApi.markArrived(activeRide.id, captain.id);
       setLiveRide(result.ride);
-      setDemoOtp(result.demoOtp || '');
-      setNotice({ type: 'success', message: 'Arrival recorded. Share the demo OTP with the rider to start the trip.' });
+      setNotice({ type: 'success', message: 'Arrival recorded. The rider can view the ride-start code in their signed-in ride details. No SMS is sent.' });
       await loadData(true);
+    } catch (error) { setNotice({ type: 'error', message: error.message }); }
+    finally { setBusy(''); }
+  }
+
+  async function reissueOtp() {
+    if (!activeRide) return;
+    setBusy('reissue');
+    try {
+      const updated = await captainApi.reissueStartOtp(activeRide.id, captain.id);
+      setLiveRide(updated);
+      setOtpInput('');
+      setNotice({ type: 'success', message: 'A new ride-start code is ready for the rider. The previous code is invalid.' });
     } catch (error) { setNotice({ type: 'error', message: error.message }); }
     finally { setBusy(''); }
   }
 
   async function startRide(event) {
     event.preventDefault();
-    if (!activeRide || !/^\d{6}$/.test(otpInput)) return setNotice({ type: 'error', message: 'Enter the six-digit rider OTP.' });
+    if (!activeRide || !/^\d{8}$/.test(otpInput)) return setNotice({ type: 'error', message: 'Enter the eight-digit rider ride-start code.' });
     setBusy('start');
     try {
       const updated = await captainApi.startRide(activeRide.id, captain.id, otpInput);
       setLiveRide(updated);
-      setDemoOtp('');
       setOtpInput('');
       setNotice({ type: 'success', message: 'OTP accepted. Ride started.' });
       await loadData(true);
@@ -158,7 +211,7 @@ export default function CaptainPage() {
   return (
     <div className="portal-page">
       <div className="portal-header captain-header"><div><p className="eyebrow">CAPTAIN PORTAL</p><h1 className="portal-title">Welcome, {captain.fullName?.split(' ')[0] || 'Captain'}</h1><div className="portal-meta">Captain #{captain.id} <span className="meta-dot" /> <StatusBadge status={captain.status} type="captain" /></div></div>
-        <div className="header-actions"><button className={`toggle-switch ${online ? 'online' : ''}`} type="button" disabled={!approved || busy === 'availability'} onClick={toggleAvailability}><span className="toggle-dot" />{busy === 'availability' ? 'Updating…' : online ? 'Online' : 'Go online'}<Power size={15} /></button><button className="btn btn-secondary btn-sm" type="button" onClick={() => loadData()}><RefreshCw size={15} /> Refresh</button><button className="btn btn-secondary btn-sm" type="button" onClick={() => { setCaptain(null); setLiveRide(null); setSimulating(false); }}>Sign out</button></div>
+        <div className="header-actions"><button className={`toggle-switch ${online ? 'online' : ''}`} type="button" disabled={!approved || busy === 'availability' || (!online && !hasSavedLocation)} onClick={toggleAvailability}><span className="toggle-dot" />{busy === 'availability' ? 'Updating…' : online ? 'Online' : 'Go online'}<Power size={15} /></button><button className="btn btn-secondary btn-sm" type="button" onClick={() => loadData()}><RefreshCw size={15} /> Refresh</button><button className="btn btn-secondary btn-sm" type="button" onClick={() => { setCaptain(null); setLiveRide(null); }}>Sign out</button></div>
       </div>
       {notice && <AlertBanner type={notice.type} message={notice.message} onClose={() => setNotice(null)} />}
       {!approved && <div className="approval-panel"><span className="approval-icon"><Clock3 size={20} /></span><div><b>{captain.status === 'PENDING_APPROVAL' ? 'Your application is being reviewed' : `Account status: ${captain.status}`}</b><p>{captain.status === 'PENDING_APPROVAL' ? 'An admin must approve your captain account before you can go online or receive trip offers.' : 'Contact the demo admin if this status is unexpected.'}</p></div></div>}
@@ -172,23 +225,29 @@ export default function CaptainPage() {
 
       <div className="captain-layout">
         <div className="stack-lg">
-          <section className="card location-card"><div className="card-header"><div><h2 className="card-title"><span className="section-icon blue-icon"><MapPin size={17} /></span>Location simulator</h2><p className="card-subtitle">Send a sample Bengaluru coordinate to the dispatch backend.</p></div><span className="badge badge-neutral">SIMULATED GPS</span></div>
-            <div className="location-control-row"><label className="field location-select"><span className="field-label">Current demo location</span><select className="select" value={locationIndex} onChange={(e) => { const idx = Number(e.target.value); setLocationIndex(idx); locationIndexRef.current = idx; }} disabled={!approved}><option value="" disabled>Choose location</option>{LOCATION_PRESETS.map((place, idx) => <option key={place.id} value={idx}>{place.label}</option>)}</select></label>
-              <div className="location-coord"><span className="field-label">Coordinates</span><code>{selectedLocation.latitude}, {selectedLocation.longitude}</code></div>
-              <button className="btn btn-secondary" type="button" disabled={!approved || busy === 'location'} onClick={sendLocation}>{busy === 'location' ? <Spinner /> : <MapPin size={16} />} Update location</button></div>
-            <div className="simulation-row"><div><b>Cycle through sample locations</b><small>Updates backend location every 8 seconds while online.</small></div><button className={`toggle-switch ${simulating ? 'online' : ''}`} type="button" disabled={!approved || !online} onClick={() => setSimulating((value) => !value)}>{simulating ? 'Stop simulation' : 'Start simulation'}</button></div>
-            {!online && <p className="field-hint">Go online before starting the simulated movement.</p>}
+          <section className="card location-card"><div className="card-header"><div><h2 className="card-title"><span className="section-icon blue-icon"><MapPin size={17} /></span>Operating location</h2><p className="card-subtitle">Choose the Captain’s current operating point. This is manually selected for the demo, not live GPS.</p></div><span className="badge badge-neutral">MANUAL · NOT GPS</span></div>
+            <CaptainLocationPicker location={captainLocation} onChange={setCaptainLocation} />
+            <div className="location-control-row"><div className="location-coord"><span className="field-label">Saved location</span><code>{hasSavedLocation ? captainLocation.address : 'Select a map point or search result'}</code></div>
+              <button className="btn btn-secondary" type="button" disabled={!approved || !hasSavedLocation || busy === 'location'} onClick={sendLocation}>{busy === 'location' ? <Spinner /> : <MapPin size={16} />} Save operating location</button></div>
+            {!approved && <p className="field-hint">After admin approval, save this location before going online.</p>}
+            {approved && !hasSavedLocation && <p className="field-hint">A saved location with a readable address is required before you can go online.</p>}
           </section>
 
-          {activeRide ? <section className="card active-trip-card"><div className="card-header"><div><h2 className="card-title"><span className="section-icon amber-icon"><Bike size={17} /></span>Your active trip</h2><p className="card-subtitle">Ride #{activeRide.id} · Fare estimate {formatCurrency(activeRide.estimatedFare)}</p></div><StatusBadge status={activeRide.status} /></div>
+          {activeRide ? <section className="card active-trip-card"><div className="card-header"><div><h2 className="card-title"><span className="section-icon amber-icon"><Bike size={17} /></span>Your active trip</h2><p className="card-subtitle">Ride #{activeRide.id} · {activeRide.estimatedDistanceKm ? `${Number(activeRide.estimatedDistanceKm).toFixed(2)} km · ` : ''}Fare estimate {formatCurrency(activeRide.estimatedFare)}</p></div><StatusBadge status={activeRide.status} /></div>
             <div className="trip-route-box"><div className="trip-route-line"><span className="pickup-marker" /><i /><span className="drop-marker" /></div><div className="trip-route-text"><div><small>PICKUP</small><b>{activeRide.pickupAddress || `${activeRide.pickupLatitude}, ${activeRide.pickupLongitude}`}</b></div><div><small>DESTINATION</small><b>{activeRide.dropoffAddress || `${activeRide.dropoffLatitude}, ${activeRide.dropoffLongitude}`}</b></div></div></div>
-            {activeRide.status === 'ACCEPTED' && <button className="btn btn-primary" type="button" disabled={busy === 'arrived'} onClick={markArrived}>{busy === 'arrived' ? <Spinner /> : <MapPin size={16} />} Mark arrived · generate OTP</button>}
-            {activeRide.status === 'ARRIVED' && <div className="otp-workflow">{demoOtp ? <div className="otp-box"><div><span className="otp-caption">SHARE WITH RIDER</span><span className="otp-code">{demoOtp}</span></div><span className="badge badge-amber">Demo OTP</span></div> : <p className="field-hint">If you refreshed the page after arrival, request the rider to share their OTP.</p>}
-              <form className="otp-form" onSubmit={startRide}><label className="field"><span className="field-label">Rider OTP</span><input className="input mono otp-input" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} value={otpInput} onChange={(e) => setOtpInput(e.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="000000" required /></label><button className="btn btn-dark" type="submit" disabled={busy === 'start' || otpInput.length !== 6}>{busy === 'start' ? <Spinner /> : <Check size={16} />} Start ride</button></form></div>}
+            {activeRide.status === 'ACCEPTED' && <button className="btn btn-primary" type="button" disabled={busy === 'arrived'} onClick={markArrived}>{busy === 'arrived' ? <Spinner /> : <MapPin size={16} />} Mark arrived</button>}
+            {activeRide.status === 'ARRIVED' && <div className="otp-workflow"><p className="field-hint">Ask the rider to retrieve the code from their signed-in ride details, then enter it here. No SMS is sent.</p>
+              <form className="otp-form" onSubmit={startRide}><label className="field"><span className="field-label">Rider ride-start code</span><input className="input mono otp-input" inputMode="numeric" pattern="[0-9]{8}" maxLength={8} value={otpInput} onChange={(e) => setOtpInput(e.target.value.replace(/\D/g, '').slice(0, 8))} placeholder="8-digit code" required /></label><button className="btn btn-dark" type="submit" disabled={busy === 'start' || otpInput.length !== 8}>{busy === 'start' ? <Spinner /> : <Check size={16} />} Start ride</button></form>
+              <button className="btn btn-secondary btn-sm" type="button" disabled={busy === 'reissue'} onClick={reissueOtp}>{busy === 'reissue' ? <Spinner /> : <RefreshCw size={14} />} Reissue code</button></div>}
             {activeRide.status === 'IN_PROGRESS' && <div className="complete-panel"><div><b>Ride in progress</b><small>Complete the trip to record the rider fare and captain earnings.</small></div><label className="field"><span className="field-label">Final fare <span className="optional">Optional</span></span><input className="input" type="number" min="0" max="99999999.99" step="0.01" placeholder={activeRide.estimatedFare} value={finalFare} onChange={(e) => setFinalFare(e.target.value)} /></label><button className="btn btn-success" type="button" disabled={busy === 'complete'} onClick={completeRide}>{busy === 'complete' ? <Spinner /> : <Check size={16} />} Complete ride</button></div>}
-          </section> : <section className="card"><div className="card-header"><div><h2 className="card-title"><span className="section-icon amber-icon"><Navigation size={17} /></span>Nearby ride offers</h2><p className="card-subtitle">Offers refresh automatically every 5 seconds.</p></div><button className="btn btn-secondary btn-sm" type="button" onClick={() => loadData(true)}><RefreshCw size={14} /> Refresh</button></div>
+          </section> : <section className="card"><div className="card-header"><div><h2 className="card-title"><span className="section-icon amber-icon"><Navigation size={17} /></span>Nearby ride offers</h2><p className="card-subtitle">Instant alerts: {!approved ? 'available after approval' : offerConnection === 'CONNECTED' ? 'connected' : 'reconnecting'} · REST refresh every 5 seconds.</p></div><button className="btn btn-secondary btn-sm" type="button" onClick={() => loadData(true)}><RefreshCw size={14} /> Refresh</button></div>
             {!online && <div className="inline-warning"><Power size={16} /> Go online to receive nearby rider requests.</div>}
-            {loading && offers.length === 0 ? <LoadingBlock label="Checking dispatch offers…" /> : offers.length === 0 ? <EmptyState icon={Bike} title="No offers right now" description={online ? 'Stay online. New nearby ride requests will appear here.' : 'When you go online, nearby offers will appear here.'} /> : <div className="offer-list">{offers.map((offer) => <article className="offer-card" key={offer.rideId}><div className="offer-top"><div><span className="offer-tag">NEW REQUEST</span><h3>Ride #{offer.rideId}</h3></div><div className="offer-expiry"><Clock3 size={14} /> Until {formatDateTime(offer.expiresAt)}</div></div><div className="offer-stops"><div><span className="pickup-marker" /><p>{offer.pickupAddress || 'Pickup coordinates shared after opening ride'}</p></div><div><span className="drop-marker" /><p>{offer.dropoffAddress || 'Destination coordinates shared after opening ride'}</p></div></div><div className="btn-row"><button className="btn btn-success" type="button" disabled={Boolean(busy)} onClick={() => offerAction(offer, 'accept')}>{busy === `accept-${offer.rideId}` ? <Spinner /> : <Check size={16} />} Accept ride</button><button className="btn btn-secondary" type="button" disabled={Boolean(busy)} onClick={() => offerAction(offer, 'reject')}>{busy === `reject-${offer.rideId}` ? <Spinner /> : <X size={16} />} Decline</button></div></article>)}</div>}
+          {loading && offers.length === 0 ? <LoadingBlock label="Checking dispatch offers…" /> : offers.length === 0 ? <EmptyState icon={Bike} title="No offers right now" description={online ? 'Stay online. New nearby ride requests will appear here.' : 'When you go online, nearby offers will appear here.'} /> : <div className="offer-list">{offers.map((offer) => <article className="offer-card" key={offer.rideId}>
+            <div className="offer-top"><div><span className="offer-tag">NEW REQUEST</span><h3>Ride #{offer.rideId}</h3></div><div className="offer-expiry"><Clock3 size={14} /> Until {formatDateTime(offer.expiresAt)}</div></div>
+            <div className="offer-stops"><div><span className="pickup-marker" /><p>{offer.pickupAddress || `${offer.pickupLatitude}, ${offer.pickupLongitude}`}</p></div><div><span className="drop-marker" /><p>{offer.dropoffAddress || `${offer.dropoffLatitude}, ${offer.dropoffLongitude}`}</p></div></div>
+            <p className="offer-estimate">{offer.estimatedDistanceKm ? `${Number(offer.estimatedDistanceKm).toFixed(2)} km` : 'Distance unavailable'} · Estimated fare {formatCurrency(offer.estimatedFare)}</p>
+            <div className="btn-row"><button className="btn btn-success" type="button" disabled={Boolean(busy)} onClick={() => offerAction(offer, 'accept')}>{busy === `accept-${offer.rideId}` ? <Spinner /> : <Check size={16} />} Accept ride</button><button className="btn btn-secondary" type="button" disabled={Boolean(busy)} onClick={() => offerAction(offer, 'reject')}>{busy === `reject-${offer.rideId}` ? <Spinner /> : <X size={16} />} Decline</button></div>
+          </article>)}</div>}
           </section>}
 
           <section className="card"><div className="card-header"><div><h2 className="card-title">Recent trips</h2><p className="card-subtitle">Trips assigned to your captain account.</p></div><span className="badge badge-neutral">{rides.length}</span></div>

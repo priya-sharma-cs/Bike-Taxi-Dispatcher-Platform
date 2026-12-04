@@ -98,7 +98,9 @@ export default function AuthPanel({ role }) {
           {!busy && <ArrowRight size={16} />}
         </button>
       </form>
-      <p className="auth-security-note">This demo checks your account with the backend. It does not issue a login token.</p>
+      <p className="auth-security-note">{isCaptain
+        ? 'Captain dispatch controls still use the supervised demo account flow.'
+        : 'Rider sign-in issues a short-lived session used to protect your ride-start code.'}</p>
     </section>
   );
 }

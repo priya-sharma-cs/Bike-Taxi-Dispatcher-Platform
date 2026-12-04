@@ -49,6 +49,12 @@ public class Ride extends BaseEntity {
     @Column(name = "estimated_fare", nullable = false, precision = 10, scale = 2)
     private BigDecimal estimatedFare;
 
+    @Column(name = "estimated_distance_km", precision = 10, scale = 2)
+    private BigDecimal estimatedDistanceKm;
+
+    @Column(name = "estimated_duration_minutes")
+    private Integer estimatedDurationMinutes;
+
     @Column(name = "final_fare", precision = 10, scale = 2)
     private BigDecimal finalFare;
 
@@ -58,6 +64,15 @@ public class Ride extends BaseEntity {
 
     @Column(name = "start_otp_hash")
     private String startOtpHash;
+
+    @Column(name = "start_otp_encrypted", length = 512)
+    private String startOtpEncrypted;
+
+    @Column(name = "start_otp_expires_at")
+    private Instant startOtpExpiresAt;
+
+    @Column(name = "start_otp_attempts", nullable = false)
+    private int startOtpAttempts;
 
     @Column(name = "started_at")
     private Instant startedAt;
@@ -71,6 +86,14 @@ public class Ride extends BaseEntity {
     public Ride(Rider rider, BigDecimal pickupLatitude, BigDecimal pickupLongitude,
                 BigDecimal dropoffLatitude, BigDecimal dropoffLongitude,
                 String pickupAddress, String dropoffAddress, BigDecimal estimatedFare) {
+        this(rider, pickupLatitude, pickupLongitude, dropoffLatitude, dropoffLongitude,
+                pickupAddress, dropoffAddress, estimatedFare, null, null);
+    }
+
+    public Ride(Rider rider, BigDecimal pickupLatitude, BigDecimal pickupLongitude,
+                BigDecimal dropoffLatitude, BigDecimal dropoffLongitude,
+                String pickupAddress, String dropoffAddress, BigDecimal estimatedFare,
+                BigDecimal estimatedDistanceKm, Integer estimatedDurationMinutes) {
         this.rider = rider;
         this.pickupLatitude = pickupLatitude;
         this.pickupLongitude = pickupLongitude;
@@ -79,6 +102,8 @@ public class Ride extends BaseEntity {
         this.pickupAddress = pickupAddress;
         this.dropoffAddress = dropoffAddress;
         this.estimatedFare = estimatedFare;
+        this.estimatedDistanceKm = estimatedDistanceKm;
+        this.estimatedDurationMinutes = estimatedDurationMinutes;
         this.status = RideStatus.SEARCHING;
     }
 }

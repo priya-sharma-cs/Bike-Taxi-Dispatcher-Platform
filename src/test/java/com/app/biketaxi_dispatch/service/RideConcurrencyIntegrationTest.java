@@ -5,12 +5,14 @@ import com.app.biketaxi_dispatch.entity.Captain;
 import com.app.biketaxi_dispatch.entity.DispatchOffer;
 import com.app.biketaxi_dispatch.entity.Ride;
 import com.app.biketaxi_dispatch.entity.Rider;
+import com.app.biketaxi_dispatch.dto.LocationRequest;
 import com.app.biketaxi_dispatch.enums.CaptainStatus;
 import com.app.biketaxi_dispatch.enums.OfferStatus;
 import com.app.biketaxi_dispatch.enums.RideStatus;
 import com.app.biketaxi_dispatch.repository.CaptainRepository;
 import com.app.biketaxi_dispatch.repository.DispatchOfferRepository;
 import com.app.biketaxi_dispatch.repository.LedgerEntryRepository;
+import com.app.biketaxi_dispatch.repository.LocationRepository;
 import com.app.biketaxi_dispatch.repository.RideRepository;
 import com.app.biketaxi_dispatch.repository.RiderRepository;
 import org.junit.jupiter.api.BeforeEach;
@@ -41,6 +43,7 @@ class RideConcurrencyIntegrationTest {
     @Autowired private RideRepository rides;
     @Autowired private DispatchOfferRepository offers;
     @Autowired private LedgerEntryRepository ledger;
+    @Autowired private LocationRepository locations;
     @Autowired private PasswordEncoder encoder;
 
     private Long rideId;
@@ -121,6 +124,22 @@ class RideConcurrencyIntegrationTest {
         ApiException exception = org.junit.jupiter.api.Assertions.assertThrows(ApiException.class,
                 () -> rideService.accept(nextRide.getId(), firstCaptainId));
         assertEquals(409, exception.getStatus().value());
+    }
+
+    @Test
+    @Transactional
+    void captainOperatingAddressIsPersistedAlongsideCoordinates() {
+        Captain captain = approvedCaptain("captain-location-h2@test.invalid", "LIC-LOCATION-H2");
+        captain = captains.saveAndFlush(captain);
+
+        var saved = rideService.updateLocation(captain.getId(), new LocationRequest(
+                new BigDecimal("12.9716000"), new BigDecimal("77.5946000"), "MG Road, Bengaluru"));
+
+        var stored = locations.findByCaptainId(captain.getId()).orElseThrow();
+        assertEquals(new BigDecimal("12.9716000"), saved.latitude());
+        assertEquals(new BigDecimal("77.5946000"), saved.longitude());
+        assertEquals("MG Road, Bengaluru", saved.address());
+        assertEquals("MG Road, Bengaluru", stored.getAddress());
     }
 
     private Object acceptAfterBarrier(Long captainId, CountDownLatch ready, CountDownLatch start) throws Exception {

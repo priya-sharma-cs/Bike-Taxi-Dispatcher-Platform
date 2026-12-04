@@ -59,3 +59,32 @@ export function subscribeToRideUpdates(rideId, { onMessage, onStatusChange }) {
     client.deactivate();
   };
 }
+
+export function subscribeToCaptainOffers(captainId, { onOffer, onStatusChange }) {
+  if (!captainId) return () => {};
+
+  const client = new Client({
+    brokerURL: resolveWsUrl(),
+    reconnectDelay: 4000,
+    heartbeatIncoming: 10000,
+    heartbeatOutgoing: 10000,
+    onConnect: () => {
+      onStatusChange?.('CONNECTED');
+      client.subscribe(`/topic/captains/${captainId}/offers`, (frame) => {
+        if (!frame.body) return;
+        try {
+          onOffer?.(JSON.parse(frame.body));
+        } catch {
+          // Ignore malformed offer messages; REST polling remains active.
+        }
+      });
+    },
+    onStompError: () => onStatusChange?.('ERROR'),
+    onWebSocketClose: () => onStatusChange?.('DISCONNECTED'),
+    onWebSocketError: () => onStatusChange?.('ERROR'),
+  });
+
+  onStatusChange?.('CONNECTING');
+  client.activate();
+  return () => client.deactivate();
+}

@@ -1,6 +1,6 @@
 # Bike Taxi Dispatch Platform
 
-A Spring Boot REST backend for a classroom bike taxi dispatch simulation. It supports rider and captain accounts, admin captain review, location-based offers, ride status updates, OTP ride start, fare estimation, and ledger-based settlement. It uses straight-line coordinate distance and simulated locations; it does not connect to a maps provider, payment gateway, or live GPS service.
+A Spring Boot REST backend and React/Vite frontend for a bike-taxi dispatch demo. Riders and captains use the same India-filtered place search and interactive OpenStreetMap picker. Riders can preview an OSRM road route and fare and book rides; approved, online, available captains receive nearby offers and advance the ride lifecycle. Captain operating locations are selected manually for the demo, not read from live GPS. Settlement is ledger-only.
 
 ## Technologies
 
@@ -18,7 +18,7 @@ Install Java 25 and MySQL 8 or newer. Create a database, or let MySQL create it 
 CREATE DATABASE biketaxi_dispatch;
 ```
 
-Set database credentials and an admin key in the environment. Do not commit real credentials. The URL defaults to a local MySQL database and can be overridden.
+Set database credentials and an admin key in the environment. Do not commit real credentials. Normal application startup uses MySQL; H2 is reserved for automated tests.
 
 PowerShell:
 
@@ -47,11 +47,19 @@ Optional environment settings:
 | Variable | Default | Meaning |
 | --- | ---: | --- |
 | `FARE_BASE` | `25.00` | Base fare |
-| `FARE_PER_KM` | `12.00` | Fare added per straight-line kilometer |
+| `FARE_PER_KM` | `12.00` | Fare added per OSRM road kilometer |
 | `FARE_SURGE_MULTIPLIER` | `1.00` | Positive fare multiplier |
 | `DISPATCH_RADIUS_KM` | `5.0` | Maximum pickup distance for captain offers |
 | `DISPATCH_OFFER_EXPIRY_SECONDS` | `30` | Offer validity period |
 | `CAPTAIN_SHARE` | `0.80` | Captain share of completed ride fare |
+| `OSRM_BASE_URL` | Public OSRM demo service | OSRM routing endpoint |
+| `GEOCODING_BASE_URL` | Public Nominatim service | Nominatim geocoding endpoint |
+| `GEOCODING_USER_AGENT` | `BikeTaxiDispatchPlatform/1.0` | Identifying User-Agent for geocoding requests |
+| `GEOCODING_COUNTRY_CODES` | `in` | Country-code filter for place search |
+| `RIDE_START_OTP_TTL_SECONDS` | `300` | Ride-start code lifetime |
+| `RIDE_START_OTP_MAX_ATTEMPTS` | `5` | Incorrect captain entry attempts before invalidation |
+| `RIDE_OTP_ENCRYPTION_KEY` | Random per process if unset | Stable secret used to encrypt rider-retrievable ride codes |
+| `RIDER_SESSION_TTL_SECONDS` | `43200` | Rider session lifetime |
 
 ## API reference
 
@@ -63,7 +71,7 @@ All request and response bodies use JSON. Validation errors return `400`; unknow
 | --- | --- | --- |
 | `GET` | `/api/health` | Application and database connectivity status |
 | `POST` | `/api/riders/register` | Register a rider |
-| `POST` | `/api/riders/login` | Check rider email/password |
+| `POST` | `/api/riders/login` | Authenticate a rider and issue a short-lived bearer session |
 | `POST` | `/api/captains/register` | Apply as a captain; starts pending approval |
 | `POST` | `/api/captains/login` | Check captain email/password |
 
@@ -78,7 +86,7 @@ Example rider registration:
 }
 ```
 
-Example captain registration adds `"licenseNumber": "DL-12345"` to the same fields. Login body is `{"email":"asha@example.com","password":"demo-pass-123"}`. Login verifies credentials and returns the account record; it does not issue an authentication token.
+Example captain registration adds `"licenseNumber": "DL-12345"` to the same fields. Login body is `{"email":"asha@example.com","password":"demo-pass-123"}`. Rider registration/login returns the rider id and a bearer access token; the frontend keeps this token in session storage. Captain login returns the account record and remains the existing account-id-based demo flow.
 
 ### Admin
 
@@ -92,23 +100,42 @@ Example captain registration adds `"licenseNumber": "DL-12345"` to the same fiel
 | `GET` | `/api/admin/dashboard` | Account and ride counts |
 | `GET` | `/api/admin/rides` | List all rides |
 
+### Captain location and dispatch
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/captains/{id}/location` | Read the captain's saved operating coordinates, address, and online status |
+| `GET` | `/api/captains/{id}` | Refresh the captain account and approval status |
+| `PUT` | `/api/captains/{id}/location` | Save a selected operating location; requires `latitude`, `longitude`, and a readable `address` |
+| `PUT` | `/api/captains/{id}/availability` | Go online/offline; going online requires a saved location |
+| `GET` | `/api/captains/{id}/offers` | Return unexpired pending offers |
+| `PUT` | `/api/rides/{rideId}/accept?captainId={id}` | Accept an offer if it is still available |
+
+Example location update: `{"latitude":12.9716,"longitude":77.5946,"address":"MG Road, Bengaluru"}`. The saved location row stores the address and coordinates in MySQL.
+
 ### Fare and ride flow
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `POST` | `/api/fares/estimate` | Estimate fare for coordinates |
-| `POST` | `/api/rides` | Book a ride and create nearby captain offers |
+| `GET` | `/api/locations/search?q={query}` | Search place names and addresses through Nominatim |
+| `GET` | `/api/locations/reverse?latitude={lat}&longitude={lon}` | Resolve a selected map coordinate to an address |
+| `POST` | `/api/fares/estimate` | Return OSRM road distance, duration, route geometry, and configured fare |
+| `POST` | `/api/rides` | Recalculate route-based fare, book the ride, and create nearby captain offers |
 | `GET` | `/api/rides/{id}` | Read a ride |
 | `GET` | `/api/rides/rider/{id}` | Rider ride history |
 | `GET` | `/api/rides/captain/{id}` | Captain ride history |
+| `GET` | `/api/rides/{id}/start-otp` | Retrieve the ride-start code; requires the owning rider's bearer session |
 | `PUT` | `/api/rides/{id}/accept?captainId={id}` | Accept an unexpired offer |
 | `PUT` | `/api/rides/{id}/reject?captainId={id}` | Reject an offer |
-| `PUT` | `/api/rides/{id}/arrived?captainId={id}` | Mark arrival and return the demo OTP |
-| `POST` | `/api/rides/{id}/start?captainId={id}` | Start with `{"otp":"123456"}` |
+| `PUT` | `/api/rides/{id}/arrived?captainId={id}` | Mark arrival and create a private ride-start code; does not return the code |
+| `PUT` | `/api/rides/{id}/start-otp/reissue?captainId={id}` | Reissue a code for the assigned captain after arrival |
+| `POST` | `/api/rides/{id}/start?captainId={id}` | Start only after the assigned captain submits the rider-provided code |
 | `POST` | `/api/rides/{id}/complete?captainId={id}` | Complete and settle the ride; body may contain `{"finalFare":125.00}` |
 | `POST` | `/api/rides/{id}/cancel` | Cancel with `{"actorType":"RIDER","actorId":1}` or captain details |
 
 Fare and booking requests use four decimal coordinate values: `pickupLatitude`, `pickupLongitude`, `dropoffLatitude`, and `dropoffLongitude`. Coordinates are range-checked. Booking additionally accepts `riderId`, `pickupAddress`, and `dropoffAddress`.
+
+Fare responses also contain `distanceKm`, `estimatedDurationMinutes`, `estimatedFare`, and `routeCoordinates`.
 
 ### Captain, wallet, and earnings
 
@@ -120,21 +147,20 @@ Fare and booking requests use four decimal coordinate values: `pickupLatitude`, 
 | `GET` | `/api/captains/{id}/earnings` | Sum completed ride earnings |
 | `GET` | `/api/riders/{id}/wallet` | Read rider balance from ledger entries |
 
-Example location update: `{"latitude":12.9716,"longitude":77.5946}`.
-
 ### WebSocket updates
 
-Connect STOMP clients to `/ws` and subscribe to `/topic/rides/{rideId}` for ride status updates. Local frontend origins `http://localhost:3000` and `http://localhost:5173` are allowed by CORS.
+Connect STOMP clients to `/ws` and subscribe to `/topic/rides/{rideId}` for ride status updates or `/topic/captains/{captainId}/offers` for new captain requests. Messages are sent after database commit. The Captain page also polls the offers REST endpoint every five seconds as a fallback. Local frontend origins `http://localhost:3000` and `http://localhost:5173` are allowed by CORS.
 
 ## Demo flow
 
 1. Register a rider and a captain.
 2. Approve the captain through the admin API using `X-Admin-Key`.
-3. Set the captain's location near the pickup and set availability online.
-4. Estimate a fare, then book the ride with pickup and destination coordinates.
-5. Read the captain's offers and accept one before its expiry time.
-6. Mark arrival, give the returned demo OTP to the rider, and submit it to start the ride.
-7. Complete the ride, then read the rider wallet, captain earnings, ride history, and admin dashboard.
+3. In the Captain page, search for an operating address or click the map, save it, then set availability online. This is a manually selected demo location, not live GPS.
+4. Search pickup and destination places, or choose points on the map. The frontend submits address searches explicitly instead of requesting per-keystroke autocomplete.
+5. Preview the returned road route, distance, duration, and fare, then book the ride.
+6. Read the captain's offers and accept one before its expiry time.
+7. Mark arrival. The signed-in rider views the code in ride details and tells it to the captain; no SMS is sent. The captain enters it manually. Codes expire, are invalidated after repeated incorrect attempts, and are cleared after successful start or cancellation.
+8. Complete the ride, then read the rider wallet, captain earnings, ride history, and admin dashboard.
 
 Example PowerShell calls:
 
@@ -148,9 +174,13 @@ Invoke-RestMethod -Method Get -Uri http://localhost:8080/api/admin/captains/pend
 
 ## Security and demo limits
 
-Passwords are stored as BCrypt hashes. Admin APIs use a constant-time compared API key. Rider and captain login currently returns account details without a session/token; most non-admin APIs take account IDs in the URL, query, or request body and do not authenticate ownership. This is a classroom demo backend and must not be exposed as a public service until role-based authentication and per-account authorization are added.
+Passwords and ride-start codes are stored as BCrypt hashes. Rider session tokens are stored hashed and are required for the rider-only code retrieval endpoint; the OTP is additionally encrypted so it can be shown to that rider. Configure a stable, high-entropy `RIDE_OTP_ENCRYPTION_KEY` if codes must remain retrievable across backend restarts. When unset, the process generates a random key and outstanding codes cannot be decrypted after restart; the captain can reissue a code.
 
-The demo OTP is returned by the arrival API so a presenter can complete the flow. Fare distance is straight-line Haversine distance, not road routing. Captain locations must be updated by the client; no GPS simulator runs automatically. Wallet settlement is represented by immutable-style ledger rows and is not a real payment transfer.
+Admin APIs use a constant-time compared API key. Most legacy rider/captain APIs still take account IDs in URLs, query parameters, or request bodies without verifying account ownership. This is a classroom demo backend and must not be exposed publicly until role-based authentication and per-account authorization are added.
+
+Public Nominatim policy does not allow keystroke autocomplete. This app uses user-submitted searches, a backend proxy, an identifying User-Agent, in-memory caching, and a per-process request throttle. The public geocoder and OSRM demo service have usage limits/no production SLA; use a suitable hosted or self-managed service for production, and coordinate rate limiting/caching across instances. OSRM uses its `driving` profile, not a bike-specific routing profile. If routing fails, fare estimation and booking fail rather than substituting a made-up fare.
+
+Captain location updates are manually selected and saved; they are not GPS. Dispatch uses the saved captain coordinates and the configured straight-line radius. Wallet settlement is represented by ledger rows and is not a real payment transfer. SMS delivery is not implemented.
 
 ## Tests
 

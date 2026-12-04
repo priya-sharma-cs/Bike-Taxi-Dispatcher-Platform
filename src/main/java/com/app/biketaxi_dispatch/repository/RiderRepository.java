@@ -6,5 +6,6 @@ import java.util.Optional;
 
 public interface RiderRepository extends JpaRepository<Rider, Long> {
     Optional<Rider> findByEmailIgnoreCase(String email);
+    Optional<Rider> findBySessionTokenHash(String sessionTokenHash);
     boolean existsByEmailIgnoreCase(String email);
 }

@@ -9,7 +9,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request(path, { method = 'GET', body, headers = {} } = {}) {
+async function request(path, { method = 'GET', body, headers = {}, signal } = {}) {
   const url = `${API_BASE_URL}${path}`;
   const config = {
     method,
@@ -17,6 +17,7 @@ async function request(path, { method = 'GET', body, headers = {} } = {}) {
       ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
       ...headers,
     },
+    ...(signal ? { signal } : {}),
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   };
 
@@ -76,6 +77,22 @@ export const riderApi = {
     request('/api/riders/login', { method: 'POST', body: payload }),
   getWallet: (riderId) => request(`/api/riders/${riderId}/wallet`),
   getRides: (riderId) => request(`/api/rides/rider/${riderId}`),
+  getStartOtp: (rideId, accessToken) =>
+    request(`/api/rides/${rideId}/start-otp`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    }),
+  logout: (accessToken) =>
+    request('/api/riders/logout', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${accessToken}` },
+    }),
+};
+
+export const locationsApi = {
+  search: (query, signal) =>
+    request(`/api/locations/search?q=${encodeURIComponent(query)}`, { signal }),
+  reverse: (latitude, longitude, signal) =>
+    request(`/api/locations/reverse?latitude=${encodeURIComponent(latitude)}&longitude=${encodeURIComponent(longitude)}`, { signal }),
 };
 
 export const fareApi = {
@@ -98,16 +115,18 @@ export const captainApi = {
     request('/api/captains/register', { method: 'POST', body: payload }),
   login: (payload) =>
     request('/api/captains/login', { method: 'POST', body: payload }),
+  getProfile: (captainId) => request(`/api/captains/${captainId}`),
   getOffers: (captainId) => request(`/api/captains/${captainId}/offers`),
+  getLocation: (captainId) => request(`/api/captains/${captainId}/location`),
   setAvailability: (captainId, online) =>
     request(`/api/captains/${captainId}/availability`, {
       method: 'PUT',
       body: { online },
     }),
-  updateLocation: (captainId, latitude, longitude) =>
+  updateLocation: (captainId, location) =>
     request(`/api/captains/${captainId}/location`, {
       method: 'PUT',
-      body: { latitude, longitude },
+      body: { latitude: Number(location.latitude), longitude: Number(location.longitude), address: location.address },
     }),
   getEarnings: (captainId) => request(`/api/captains/${captainId}/earnings`),
   getRides: (captainId) => request(`/api/rides/captain/${captainId}`),
@@ -121,6 +140,10 @@ export const captainApi = {
     }),
   markArrived: (rideId, captainId) =>
     request(`/api/rides/${rideId}/arrived?captainId=${encodeURIComponent(captainId)}`, {
+      method: 'PUT',
+    }),
+  reissueStartOtp: (rideId, captainId) =>
+    request(`/api/rides/${rideId}/start-otp/reissue?captainId=${encodeURIComponent(captainId)}`, {
       method: 'PUT',
     }),
   startRide: (rideId, captainId, otp) =>
@@ -171,14 +194,9 @@ export const PENDING_BACKEND_APIS = {
     description:
       'Dedicated admin credentials login is not implemented; backend currently authenticates admin routes using the X-Admin-Key header.',
   },
-  captainProfileRefresh: {
-    endpoint: 'GET /api/captains/{id}',
+  riderStartOtp: {
+    endpoint: 'GET /api/rides/{id}/start-otp',
     description:
-      'Captain profile & live approval/availability status getter is pending in CaptainController (re-login via POST /api/captains/login refreshes approval status).',
-  },
-  riderOtpFetch: {
-    endpoint: 'GET /api/rides/{id}/otp',
-    description:
-      'Backend generates and returns demoOtp only to the Captain on PUT /api/rides/{id}/arrived; no rider-side OTP delivery endpoint exists yet.',
+      'Requires the short-lived rider bearer session issued by rider registration or login.',
   },
 };

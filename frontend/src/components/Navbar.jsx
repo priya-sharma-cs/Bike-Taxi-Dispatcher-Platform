@@ -70,9 +70,10 @@ export default function Navbar({ health, onRefreshHealth }) {
           className="health-pill"
           onClick={onRefreshHealth}
           title="Click to re-check /api/health"
+          aria-label={`Backend status: ${healthLabel}. Activate to refresh.`}
         >
           <span className={`health-dot ${healthState}`} />
-          <span>{healthLabel}</span>
+          <span aria-live="polite">{healthLabel}</span>
           <RefreshCw size={12} />
         </button>
       </div>
